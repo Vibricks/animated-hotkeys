@@ -2,13 +2,19 @@
 
 A Linux-first OpenDeck plugin based on [GifDeck](https://github.com/GitFlowLink/gifdeck) by Vladimir (GitFlowLink), under the original [MIT license](LICENSE).
 
-Each keypad button can store a GIF, a shortcut, both or neither. The inspector saves **Press mode** per button. Existing buttons default to **Tap**, which plays the shortcut once per press. **Hold** keeps the shortcut pressed until you release the deck button. If the deck misses a release, press and release the same button again to end the Hold. This works on Tacto and physical decks. A duplicate down event can end a Hold early. A button without a shortcut sends no keys.
+Each keypad button can store a GIF, a shortcut, both or neither. The inspector saves **Press mode** per button. Existing buttons default to **Tap**, which plays the shortcut once per press. **Hold** keeps the shortcut pressed until you release the deck button. If the deck misses a release, press and release the same button again to end the Hold. The fallback applies to Tacto and physical decks. A duplicate down event can end a Hold early. A button without a shortcut sends no keys.
 
-With Node.js 20+ and npm, run `npm ci` and `npm run build`. Open the configuration directory from OpenDeck Settings. Copy `dev.animatedhotkeys.sdPlugin` into its `plugins` folder, fully quit OpenDeck and relaunch. Add Animated Hotkeys to a spare button.
+## Install in OpenDeck
+
+1. Extract the release ZIP.
+2. In OpenDeck Settings, open the configuration directory. Copy the extracted `dev.animatedhotkeys.sdPlugin` folder into its `plugins` folder.
+3. Fully quit OpenDeck from the tray and reopen it. Add **Animated Hotkeys** to a spare button.
+
+For a source build, use Node.js 20+ and npm. Run `npm ci` and `npm run build`, then copy the resulting `dev.animatedhotkeys.sdPlugin` folder as described above.
 
 Browse with KDialog or Zenity, or paste an absolute GIF path and press Enter. Adjust speed from 0.25× to 4×. Click Record Shortcut and press one key, optionally holding Ctrl, Alt, Shift or Super. To record Shift alone, press and release Shift while recording. Moving focus cancels recording. Desktop shortcuts may be intercepted and labels can vary by layout. Arbitrary chords are unsupported.
 
-## Linux tap playback
+## Linux shortcut playback
 
 Playback uses /usr/bin/ydotool and requires a running ydotoold with a socket accessible to OpenDeck. Keep the socket private. Any client with access can inject desktop input. Run OpenDeck as your ordinary user. Recording and GIFs work without the daemon.
 
@@ -18,7 +24,7 @@ On CachyOS the packaged user service requires existing uinput access. Check `sys
 
 Test K, then Shift + K, in a blank disposable editor before trying application shortcuts. Expect k then K with Caps Lock off on a US layout. Playback maps physical positions, so layout and desktop bindings matter. Unsupported codes and client errors trigger an alert and a plugin log entry. If ydotool fails, the plugin attempts key-up for keys that may have gone down, preserving keys owned by another button. If the daemon or socket remains unavailable, release cannot be confirmed. Pending releases are retried before further output and at normal shutdown. Forced process termination can bypass cleanup. A Tap whose primary key is already held by another button is skipped.
 
-On niri Wayland with OpenDeck 2.14.3, real browser Tacto traces showed matching events for short taps and a 2.15-second press. Another press on the same button arrived about 1.28 seconds after an earlier press, with no intervening key-up, disappearance, or disconnect event. The gesture that caused the missing release is unconfirmed. There is no time limit. If a release goes missing and no cleanup event reaches the plugin, the key can stay down until you press that button again. Physical decks and X11 have not been tested.
+On niri Wayland with OpenDeck 2.14.3, real browser Tacto traces showed matching events for short taps and a 2.15-second press. Another press on the same button arrived about 1.28 seconds after an earlier press, with no intervening key-up, disappearance, or disconnect event. The gesture that caused the missing release is unconfirmed. There is no time limit. If a release goes missing and no cleanup event reaches the plugin, the key can stay down until you press that button again. Tap, Hold, disconnect cleanup while Shift was held, and mode persistence after an OpenDeck restart were verified with Tacto on niri Wayland. Page switching, physical decks, and X11 were skipped.
 
 ## Verify with OpenDeck and Tacto
 
