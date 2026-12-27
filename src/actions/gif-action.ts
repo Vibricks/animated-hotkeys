@@ -2,6 +2,7 @@ import {
 	action,
 	DidReceiveSettingsEvent,
 	KeyDownEvent,
+	KeyUpEvent,
 	SendToPluginEvent,
 	JsonValue,
 	SingletonAction,
@@ -14,6 +15,8 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { PlaybackService } from "../playback";
+import { ShortcutPlayback, pressMode, type PressMode, type Shortcut } from "../tap";
 import { decodeGifToFrames, Frame } from "../gif";
 
 /** Логирование через штатный логгер SDK (пишет в logs/ плагина). */
@@ -64,8 +67,8 @@ function pickGifFile(): Promise<string | null> {
 type GifSettings = {
 	/** Абсолютный путь к .gif файлу. */
 	gifPath?: string;
-	/** Команда, выполняемая при нажатии на кнопку (необязательно). */
-	command?: string;
+	shortcut?: Shortcut | null;
+	mode?: PressMode;
 	/** Множитель скорости (1 = как в самом GIF). */
 	speed?: number;
 };
@@ -82,38 +85,131 @@ type AnimationState = {
 	generation: number;
 	/** Какой путь сейчас играет — для отсева дублирующих/устаревших запросов. */
 	path: string;
+	speed: number;
 };
 
-@action({ UUID: "dev.gitflowlink.gifdeck.player" })
-export class GifAction extends SingletonAction<GifSettings> {
+const tracePresses = process.env.ANIMATED_HOTKEYS_TRACE === "1";
+
+function traceEvent(event: string, context?: string): void {
+	if (tracePresses) streamDeck.logger.info(
+		["Tacto probe", event, Date.now(), context].filter(value => value !== undefined).join(" "),
+	);
+}
+
+@action({ UUID: "dev.animatedhotkeys.hotkey" })
+export class AnimatedHotkey extends SingletonAction<GifSettings> {
 	/** Карта: context кнопки -> состояние её анимации. */
 	private readonly animations = new Map<string, AnimationState>();
 
 	/** Монотонный счётчик поколений анимаций (для борьбы с гонкой при смене GIF). */
 	private generationCounter = 0;
 
+	private readonly playback = new PlaybackService();
+	private readonly shortcuts = new ShortcutPlayback(
+		() => this.playback.prepare(), undefined, () => this.playback.invalidate(),
+	);
+	private readonly visible = new Map<string, { device: string; settings: GifSettings }>();
+
+	private async showPlaybackMessage(context: string, message: string): Promise<void> {
+		const inspector = streamDeck.ui.current;
+		if (inspector?.action.id === context) {
+			await inspector.sendToPropertyInspector({ event: "playback", message });
+		}
+	}
+
+	private async preparePlayback(context: string): Promise<void> {
+		let message = "Shortcut playback ready";
+		try {
+			await this.playback.prepare();
+		} catch (error) {
+			message = error instanceof Error ? error.message : "Check ydotoold setup.";
+			streamDeck.logger.error(message);
+		}
+		await this.showPlaybackMessage(context, message);
+	}
+
+	private async reportFailure(
+		error: unknown, actionApi?: DidReceiveSettingsEvent<GifSettings>["action"],
+	): Promise<void> {
+		const message = error instanceof Error ? error.message : "Check ydotoold and its socket.";
+		streamDeck.logger.error(message);
+		if (actionApi) {
+			await Promise.allSettled([actionApi.showAlert(), this.showPlaybackMessage(actionApi.id, message)]);
+		} else {
+			const inspector = streamDeck.ui.current;
+			if (inspector) await this.showPlaybackMessage(inspector.action.id, message).catch(() => {});
+		}
+	}
+
+	override async onKeyDown(ev: KeyDownEvent<GifSettings>): Promise<void> {
+		traceEvent("keyDown", ev.action.id);
+		if (tracePresses) return;
+		const context = this.visible.get(ev.action.id);
+		if (!context) return;
+		const { device, settings } = context;
+		const report = (error: unknown) => this.reportFailure(error, ev.action);
+		await this.shortcuts.down(ev.action.id, device, pressMode(settings.mode), settings.shortcut)
+			.catch(report);
+	}
+
+	override async onKeyUp(ev: KeyUpEvent<GifSettings>): Promise<void> {
+		traceEvent("keyUp", ev.action.id);
+		await this.shortcuts.up(ev.action.id).catch(error => this.reportFailure(error, ev.action));
+	}
+
+	async disconnect(device: string): Promise<void> {
+		traceEvent("deviceDidDisconnect");
+		for (const [id, context] of this.visible) {
+			if (context.device === device) {
+				traceEvent("deviceDidDisconnect", id);
+				this.visible.delete(id);
+				this.stopAnimation(id);
+			}
+		}
+		await this.shortcuts.disconnect(device).catch(error => this.reportFailure(error));
+	}
+
+	async shutdown(): Promise<void> {
+		for (const id of this.animations.keys()) this.stopAnimation(id);
+		this.visible.clear();
+		await this.shortcuts.shutdown().catch(error => this.reportFailure(error));
+	}
+
 	/**
 	 * Кнопка появилась на экране (запуск дека / переход на страницу).
 	 * Здесь стартуем анимацию.
 	 */
 	override async onWillAppear(ev: WillAppearEvent<GifSettings>): Promise<void> {
+		traceEvent("willAppear", ev.action.id);
+		this.visible.set(ev.action.id, { device: ev.action.device.id, settings: ev.payload.settings });
+		if (ev.payload.settings.shortcut) void this.preparePlayback(ev.action.id).catch(error => streamDeck.logger.error(String(error)));
 		await this.startAnimation(ev.action.id, ev.payload.settings, ev.action);
 	}
 
 	/**
 	 * Кнопка скрылась — обязательно гасим таймер, иначе утечка.
 	 */
-	override onWillDisappear(ev: WillDisappearEvent<GifSettings>): void {
+	override async onWillDisappear(ev: WillDisappearEvent<GifSettings>): Promise<void> {
+		traceEvent("willDisappear", ev.action.id);
+		this.visible.delete(ev.action.id);
 		this.stopAnimation(ev.action.id);
+		await this.shortcuts.up(ev.action.id).catch(error => this.reportFailure(error));
 	}
 
 	/**
 	 * Пользователь поменял настройки в Property Inspector — перезапускаем.
 	 */
 	override async onDidReceiveSettings(ev: DidReceiveSettingsEvent<GifSettings>): Promise<void> {
-		// stopAnimation не нужен: startAnimation создаёт новое поколение,
-		// и старый цикл сам завершится при следующем тике.
-		await this.startAnimation(ev.action.id, ev.payload.settings, ev.action);
+		const context = this.visible.get(ev.action.id);
+		if (!context) return;
+		const settings = ev.payload.settings;
+		const changed = pressMode(context.settings.mode) !== pressMode(settings.mode)
+			|| JSON.stringify(context.settings.shortcut) !== JSON.stringify(settings.shortcut);
+		context.settings = settings;
+		const cleanup = this.shortcuts.settingsChanged(ev.action.id, pressMode(settings.mode), settings.shortcut)
+			.catch(error => this.reportFailure(error, ev.action));
+		if (changed && settings.shortcut) void this.preparePlayback(ev.action.id).catch(error => streamDeck.logger.error(String(error)));
+		await Promise.all([cleanup, this.startAnimation(ev.action.id, settings, ev.action)]);
 	}
 
 	/**
@@ -123,6 +219,10 @@ export class GifAction extends SingletonAction<GifSettings> {
 	override async onSendToPlugin(ev: SendToPluginEvent<JsonValue, GifSettings>): Promise<void> {
 		await dbg(`onSendToPlugin payload: ${JSON.stringify(ev.payload)}`);
 		const payload = ev.payload as { event?: string } | undefined;
+		if (payload?.event === "playback") {
+			await this.preparePlayback(ev.action.id);
+			return;
+		}
 		if (payload?.event !== "browse") {
 			return;
 		}
@@ -137,8 +237,6 @@ export class GifAction extends SingletonAction<GifSettings> {
 
 		await dbg(`Dialog returned: "${path}"`);
 
-		// Берём текущие настройки только ради command/speed, а gifPath
-		// выставляем из диалога (он точно свежий, в отличие от кэша getSettings).
 		const current = await ev.action.getSettings();
 		const newSettings: GifSettings = {
 			...current,
@@ -151,23 +249,7 @@ export class GifAction extends SingletonAction<GifSettings> {
 		// И СРАЗУ запускаем анимацию с гарантированно правильным путём.
 		// На onDidReceiveSettings не полагаемся — он приходит с задержкой и
 		// иногда с устаревшим gifPath (off-by-one, который мы и ловили).
-		await this.startAnimation(ev.action.id, newSettings, ev.action as never);
-	}
-
-	/**
-	 * Нажатие на кнопку — если задана команда, выполняем её.
-	 */
-	override onKeyDown(ev: KeyDownEvent<GifSettings>): void {
-		const command = ev.payload.settings.command?.trim();
-		if (!command) {
-			return;
-		}
-
-		exec(command, (error) => {
-			if (error) {
-				streamDeck.logger.error(`Command failed: ${error.message}`);
-			}
-		});
+		if (this.visible.has(ev.action.id)) await this.startAnimation(ev.action.id, newSettings, ev.action as never);
 	}
 
 	/**
@@ -179,11 +261,9 @@ export class GifAction extends SingletonAction<GifSettings> {
 		actionApi: WillAppearEvent<GifSettings>["action"],
 	): Promise<void> {
 		const rawPath = settings.gifPath?.trim();
-		await dbg(`startAnimation called. raw settings: ${JSON.stringify(settings)}`);
 		if (!rawPath) {
-			// Путь не задан — показываем подсказку и выходим.
-			await dbg("No path set, showing 'Set GIF'");
-			await actionApi.setTitle("Set GIF");
+			this.stopAnimation(context);
+			await Promise.all([actionApi.setImage(), actionApi.setTitle("")]);
 			return;
 		}
 
@@ -195,8 +275,9 @@ export class GifAction extends SingletonAction<GifSettings> {
 		// Защита от устаревшего onDidReceiveSettings: если эта же гифка уже
 		// играет (живой таймер на тот же путь), повторный запуск игнорируем.
 		// Именно это отсекает лагающее событие со старым gifPath.
+		const speed = settings.speed && settings.speed > 0 ? settings.speed : 1;
 		const existing = this.animations.get(context);
-		if (existing && existing.path === path && existing.frames.length > 0) {
+		if (existing && existing.path === path && existing.speed === speed && existing.frames.length > 0) {
 			await dbg(`Already playing "${path}", ignoring duplicate start`);
 			return;
 		}
@@ -205,9 +286,11 @@ export class GifAction extends SingletonAction<GifSettings> {
 		// "убивает" предыдущий цикл анимации ещё до того, как мы начнём
 		// долгое декодирование нового GIF. Иначе старый цикл успевает
 		// показать свои кадры, пока новый декодится (off-by-one мигание).
+		this.stopAnimation(context);
 		const generation = ++this.generationCounter;
-		this.animations.set(context, { frames: [], index: 0, timer: null, generation, path });
+		this.animations.set(context, { frames: [], index: 0, timer: null, generation, path, speed });
 
+		await actionApi.setTitle("");
 		await dbg(`Loading GIF from path: "${path}" (gen ${generation})`);
 
 		let frames: Frame[];
@@ -236,15 +319,13 @@ export class GifAction extends SingletonAction<GifSettings> {
 
 		// Один кадр — это просто статичная картинка, таймер не нужен.
 		if (frames.length === 1) {
+			this.animations.set(context, { frames, index: 0, timer: null, generation, path, speed });
 			await actionApi.setImage(frames[0].dataUrl);
-			this.animations.set(context, { frames, index: 0, timer: null, generation, path });
 			return;
 		}
 
-		const state: AnimationState = { frames, index: 0, timer: null, generation, path };
+		const state: AnimationState = { frames, index: 0, timer: null, generation, path, speed };
 		this.animations.set(context, state);
-
-		const speed = settings.speed && settings.speed > 0 ? settings.speed : 1;
 
 		const tick = async (): Promise<void> => {
 			// Если для этой кнопки уже стартовало другое поколение — выходим.

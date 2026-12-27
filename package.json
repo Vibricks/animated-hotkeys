@@ -1,11 +1,11 @@
 {
-  "name": "gifdeck",
+  "name": "animated-hotkeys",
   "version": "0.1.0",
-  "description": "Play animated GIFs on Stream Deck / OpenDeck keys, with an optional command on key press",
+  "description": "Record shortcuts and play animated GIFs in OpenDeck",
   "type": "module",
   "scripts": {
     "build": "rollup -c",
-    "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart dev.gitflowlink.gifdeck\""
+    "watch": "rollup -c -w"
   },
   "license": "MIT",
   "author": "GitFlowLink",

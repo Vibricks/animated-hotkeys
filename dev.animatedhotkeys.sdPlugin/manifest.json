@@ -1,14 +1,14 @@
 {
 	"$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
-	"Name": "GifDeck",
+	"Name": "Animated Hotkeys",
 	"Version": "0.1.0.0",
 	"Author": "GitFlowLink",
 	"Actions": [
 		{
-			"Name": "GIF Player",
-			"UUID": "dev.gitflowlink.gifdeck.player",
+			"Name": "Animated Hotkeys",
+			"UUID": "dev.animatedhotkeys.hotkey",
 			"Icon": "imgs/action",
-			"Tooltip": "Play an animated GIF on this key, with an optional command on press.",
+			"Tooltip": "Play a GIF or tap a recorded shortcut in the focused app on Linux.",
 			"PropertyInspectorPath": "ui/gif-player.html",
 			"Controllers": [
 				"Keypad"
@@ -21,7 +21,7 @@
 			]
 		}
 	],
-	"Category": "GifDeck",
+	"Category": "Animated Hotkeys",
 	"CategoryIcon": "imgs/category",
 	"CodePath": "bin/plugin.js",
 	"Icon": "imgs/plugin",
@@ -46,5 +46,5 @@
 	"Nodejs": {
 		"Version": "20"
 	},
-	"UUID": "dev.gitflowlink.gifdeck"
+	"UUID": "dev.animatedhotkeys"
 }

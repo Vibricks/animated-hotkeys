@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>Animated Hotkeys</title>
+	<style>
+		body { color-scheme: dark; color: #eee; font: 14px system-ui; margin: 12px; }
+		fieldset { display: grid; gap: 10px; border: 0; padding: 0; min-width: 0; }
+		div { display: flex; align-items: center; gap: 8px; }
+		input { flex: 1; min-width: 0; }
+		button, input[type=text] { padding: 6px; }
+		output { overflow-wrap: anywhere; }
+		small { color: #bbb; }
+	</style>
+</head>
+<body>
+	<fieldset disabled>
+		<label for="path">GIF path</label>
+		<div>
+			<input type="text" id="path" placeholder="Paste a path or browse">
+			<button id="browse">Browse…</button>
+		</div>
+		<div>
+			<label for="speed">Speed</label>
+			<input id="speed" type="range" min="0.25" max="4" step="0.25">
+			<output id="rate" for="speed"></output>
+		</div>
+		<div>
+			<label for="mode">Press mode</label>
+			<select id="mode">
+				<option value="tap">Tap</option>
+				<option value="hold">Hold</option>
+			</select>
+		</div>
+		<div>
+			<button id="record">Record Shortcut</button>
+			<button id="clear">Clear Shortcut</button>
+		</div>
+		<output id="label" aria-live="polite">Connecting…</output>
+		<small>Tap sends the shortcut once. Hold releases when you let go. If a key stays down, press the same button again to release it.</small>
+		<small id="playback" role="status"></small>
+	</fieldset>
+	<script>
+		function connectElgatoStreamDeckSocket(port, uuid, registration, info, actionInfo) {
+			const { action, context, payload } = JSON.parse(actionInfo);
+			const socket = new WebSocket("ws://127.0.0.1:" + port);
+			const fields = document.querySelector("fieldset");
+			const get = id => document.getElementById(id);
+			const path = get("path");
+			const speed = get("speed");
+			const mode = get("mode");
+			const record = get("record");
+			const label = get("label");
+			let settings = payload.settings ?? {};
+			let armed = false;
+			let soloModifier;
+			let sawKey = false;
+			const held = new Map();
+			const modifiers = { Control: "Ctrl", Alt: "Alt", Shift: "Shift", Meta: "Super" };
+
+			function showShortcut() {
+				record.textContent = armed ? "Cancel" : "Record Shortcut";
+				label.textContent = armed ? "Press a key or combination…" : settings.shortcut?.label || "No shortcut";
+			}
+
+			function checkPlayback() {
+				get("playback").textContent = settings.shortcut ? "Checking ydotoold…" : "";
+				if (settings.shortcut) send("sendToPlugin", { event: "playback" });
+			}
+
+			function render() {
+				if (document.activeElement !== path) path.value = settings.gifPath ?? "";
+				speed.value = settings.speed ?? 1;
+				mode.value = settings.mode === "hold" ? "hold" : "tap";
+				get("rate").textContent = speed.value + "×";
+				showShortcut();
+			}
+
+			function send(event, payload) {
+				socket.send(JSON.stringify({ event, action, context, payload }));
+			}
+
+			function save(patch) {
+				settings = { ...settings, ...patch, mode: (patch.mode ?? settings.mode) === "hold" ? "hold" : "tap" };
+				send("setSettings", settings);
+				if ("shortcut" in patch || "mode" in patch) checkPlayback();
+				render();
+			}
+
+			function cancel() {
+				armed = false;
+				soloModifier = undefined;
+				sawKey = false;
+				held.clear();
+				showShortcut();
+			}
+
+			socket.onopen = () => {
+				socket.send(JSON.stringify({ event: registration, uuid }));
+				fields.disabled = false;
+				checkPlayback();
+				render();
+			};
+			socket.onmessage = event => {
+				const data = JSON.parse(event.data);
+				if (data.event === "sendToPropertyInspector" && data.payload?.event === "playback" && settings.shortcut) {
+					get("playback").textContent = data.payload.message;
+				}
+				if (data.event === "didReceiveSettings" && data.context === context) {
+					settings = data.payload.settings;
+					render();
+				}
+			};
+			socket.onclose = () => {
+				cancel();
+				fields.disabled = true;
+				label.textContent = "Disconnected. Reopen this button.";
+			};
+
+			path.onchange = () => save({ gifPath: path.value.trim() });
+			path.onkeydown = event => {
+				if (event.key === "Enter") path.blur();
+			};
+			get("browse").onclick = () => send("sendToPlugin", { event: "browse" });
+			speed.oninput = () => get("rate").textContent = speed.value + "×";
+			speed.onchange = () => save({ speed: Number(speed.value) });
+			mode.onchange = () => save({ mode: mode.value });
+			get("clear").onclick = () => {
+				cancel();
+				save({ shortcut: null });
+			};
+			record.onclick = () => {
+				record.focus();
+				if (armed) return cancel();
+				armed = true;
+				showShortcut();
+			};
+			record.onblur = cancel;
+			window.addEventListener("blur", cancel);
+			record.onkeyup = event => {
+				if (!armed || !held.delete(event.code)) return;
+				event.preventDefault();
+				event.stopPropagation();
+				if (event.code !== soloModifier) return;
+				const label = modifiers[event.code.replace(/Left$|Right$/, "")];
+				cancel();
+				save({ shortcut: { code: event.code, modifiers: [], label } });
+			};
+			record.onkeydown = event => {
+				if (!armed) return;
+				event.preventDefault();
+				event.stopPropagation();
+				const { code, key } = event;
+				if (event.repeat || event.isComposing || !code || code === "Unidentified") return;
+				if (/^(Control|Shift|Alt|Meta)(Left|Right)$/.test(code)) {
+					soloModifier = !sawKey && key !== "AltGraph" ? code : undefined;
+					sawKey = true;
+					held.set(code, code.replace(/Left$|Right$/, ""));
+					return;
+				}
+				sawKey = true;
+				soloModifier = undefined;
+				if (["AltGraph", "CapsLock", "NumLock", "ScrollLock", "Fn", "Dead", "Process"].includes(key)) return;
+				const codes = [];
+				const names = [];
+				for (const [name, display] of Object.entries(modifiers)) {
+					if (!event.getModifierState(name)) continue;
+					const matches = [...held.keys()].filter(c => held.get(c) === name);
+					if (!matches.length) {
+						label.textContent = "Release modifiers and press the combination again.";
+						return;
+					}
+					codes.push(...matches);
+					names.push(display);
+				}
+				const primary = code === "Space" ? "Space" : key.length === 1 ? key.toUpperCase() : key || code;
+				cancel();
+				save({ shortcut: { code, modifiers: codes, label: [...names, primary].join(" + ") } });
+			};
+		}
+	</script>
+</body>
+</html>
