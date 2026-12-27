@@ -1,5 +1,10 @@
 # Animated Hotkeys
 
+[![Platform: Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)](#install-dependencies)
+[![Plugin for OpenDeck](https://img.shields.io/badge/plugin-OpenDeck-2563EB)](#install-the-plugin)
+[![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933?logo=nodedotjs&logoColor=white)](#build-from-source)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 Give each OpenDeck button an animated GIF, a keyboard shortcut, or both. Tap a button to send a shortcut once, or hold it to keep the keys pressed.
 
 **Linux only for now.** Shortcut playback is unavailable on Windows and macOS. Tap and Hold were tested with Tacto on niri (Wayland) using native OpenDeck 2.14.3. X11, physical decks and page switching remain unverified.
